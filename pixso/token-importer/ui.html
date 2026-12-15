@@ -1,0 +1,223 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Triplex · Импорт токенов</title>
+  <style>
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      padding: 20px;
+      background: var(--figma-color-bg, #fff);
+      color: var(--figma-color-text, #21232a);
+      font: 13px/1.45 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+    }
+    h1 { font-size: 19px; margin: 0 0 14px; }
+    button, input { font: inherit; }
+    input[type=file] { width: 100%; }
+    button, input::file-selector-button {
+      border-radius: 6px;
+      border: 1px solid var(--figma-color-border, #d6d8e0);
+      background: var(--figma-color-bg, #fff);
+      color: inherit;
+      padding: 7px 12px;
+      cursor: pointer;
+    }
+    input::file-selector-button { margin-right: 10px; }
+    button:disabled, input:disabled { opacity: .55; cursor: default; }
+    input:focus-visible, button:focus-visible { outline: 2px solid #3475e4; outline-offset: 2px; }
+    .primary { color: #fff; background: #245ac6; border-color: #245ac6; }
+    #status { margin: 14px 0; min-height: 19px; }
+    #errors { max-height: 145px; overflow: auto; padding-left: 20px; color: var(--figma-color-text-danger, #a32635); }
+    #errors li + li { margin-top: 6px; }
+    #preview {
+      display: grid;
+      gap: 8px;
+      margin-bottom: 14px;
+      max-height: 270px;
+      overflow: auto;
+    }
+    .collection { padding: 10px 12px; border: 1px solid var(--figma-color-border, #d6d8e0); border-radius: 6px; }
+    .collection p { margin: 3px 0; color: var(--figma-color-text-secondary, #50545f); }
+    .collection label { display: flex; gap: 6px; align-items: flex-start; margin-top: 5px; }
+    #actions { display: flex; flex-wrap: wrap; gap: 8px; }
+    #status, #errors, .collection { overflow-wrap: anywhere; }
+  </style>
+</head>
+<body>
+  <h1>Импорт токенов из Figma</h1>
+  <input id="file" type="file" accept=".json,application/json" aria-label="JSON из Figma">
+  <p id="status" role="status">Выберите JSON из Triplex Token Exporter.</p>
+  <ul id="errors" aria-label="Ошибки импорта" hidden></ul>
+  <section id="preview" aria-label="Коллекции переменных"></section>
+  <div id="actions">
+    <button id="analyze" type="button" disabled>Проверить JSON</button>
+    <button id="apply" class="primary" type="button" disabled>Создать переменные</button>
+  </div>
+
+  <script>
+    const file = document.getElementById("file");
+    const status = document.getElementById("status");
+    const errorList = document.getElementById("errors");
+    const preview = document.getElementById("preview");
+    const analyze = document.getElementById("analyze");
+    const apply = document.getElementById("apply");
+    const layouts = new Map();
+    const routes = { parent: window.parent };
+    if (window.top !== window.parent) routes.top = window.top;
+
+    let route;
+    let envelope = { pluginId: "triplex-token-importer" };
+    let requestId = 0;
+    let planId;
+    let busy = false;
+    let timeout;
+
+    function send(via, pluginMessage) {
+      const data = { ...envelope, pluginMessage };
+      const wrapped = via === "parent" && location.origin === "http://localhost:5201";
+      routes[via].postMessage(wrapped ? { __fromPluginUi: true, payload: data } : data, "*");
+    }
+
+    function controls() {
+      file.disabled = busy;
+      analyze.disabled = busy || !file.files.length;
+      apply.disabled = busy || planId === undefined;
+      for (const checkbox of preview.querySelectorAll("input")) checkbox.disabled = busy;
+    }
+
+    function showErrors(errors) {
+      errorList.hidden = errors.length === 0;
+      errorList.replaceChildren();
+      for (const error of errors) {
+        const item = document.createElement("li");
+        item.textContent = error;
+        errorList.append(item);
+      }
+    }
+
+    function showSummary(summary) {
+      preview.replaceChildren();
+      for (const collection of summary) {
+        const row = document.createElement("div");
+        row.className = "collection";
+        const title = document.createElement("strong");
+        title.textContent = collection.name;
+        const detail = document.createElement("p");
+        const modes = collection.hasModes ? collection.modes.join(", ") : "Режим по умолчанию";
+        detail.textContent = modes + " · Переменных " + collection.variables + " · Ссылок " + collection.aliases;
+        row.append(title, detail);
+
+        if (collection.missing) {
+          const note = document.createElement("p");
+          note.textContent = "Для " + collection.missing + " ячеек без значения в JSON Pixso использует значения по умолчанию.";
+          row.append(note);
+        }
+        if (collection.canUseModes) {
+          const label = document.createElement("label");
+          const checkbox = document.createElement("input");
+          checkbox.type = "checkbox";
+          checkbox.checked = collection.hasModes;
+          checkbox.onchange = () => {
+            layouts.set(collection.name, checkbox.checked);
+            analyzeFile();
+          };
+          label.append(checkbox, "Верхний уровень содержит режимы");
+          row.append(label);
+        }
+        preview.append(row);
+      }
+    }
+
+    function watchReply() {
+      clearTimeout(timeout);
+      timeout = setTimeout(() => {
+        busy = false;
+        planId = undefined;
+        status.textContent = "Pixso не ответил. Нажмите «Проверить JSON», чтобы заново проверить состояние документа.";
+        controls();
+      }, 45000);
+    }
+
+    function request(type, data) {
+      const message = { type, id: ++requestId, ...data };
+      watchReply();
+      for (const via of route ? [route] : Object.keys(routes)) send(via, message);
+    }
+
+    async function analyzeFile() {
+      const selected = file.files[0];
+      if (!selected || busy) return;
+      busy = true;
+      planId = undefined;
+      controls();
+      showErrors([]);
+      status.textContent = "Читаю файл…";
+      try {
+        request("analyze", { text: await selected.text(), layouts: Array.from(layouts.entries()) });
+      } catch {
+        busy = false;
+        status.textContent = "Не удалось открыть выбранный файл.";
+        controls();
+      }
+    }
+
+    file.onchange = () => {
+      layouts.clear();
+      planId = undefined;
+      preview.replaceChildren();
+      showErrors([]);
+      status.textContent = "Выберите JSON из Triplex Token Exporter.";
+      controls();
+      if (file.files.length) analyzeFile();
+    };
+    analyze.onclick = analyzeFile;
+    apply.onclick = () => {
+      if (busy || planId === undefined) return;
+      busy = true;
+      status.textContent = "Начинаю импорт…";
+      controls();
+      request("import", { planId });
+    };
+
+    window.addEventListener("message", event => {
+      if (event.source && !Object.values(routes).includes(event.source) && event.source !== window) return;
+      const raw = event.data;
+      const message = raw && raw.pluginMessage;
+      if (!message) return;
+      if (message.type === "hello") {
+        const { pluginMessage, ...routing } = raw;
+        envelope = { ...envelope, ...routing };
+        if (message.pluginId) envelope.pluginId = message.pluginId;
+        if (Object.prototype.hasOwnProperty.call(routes, message.via)) route = message.via;
+        return;
+      }
+      if (!busy || message.id !== requestId) return;
+      if (message.type === "progress") {
+        status.textContent = message.detail;
+        watchReply();
+        return;
+      }
+
+      clearTimeout(timeout);
+      busy = false;
+      planId = undefined;
+      if (message.type === "preview") {
+        showSummary(message.summary);
+        showErrors(message.errors);
+        status.textContent = message.errors.length ? "Исправьте ошибки перед импортом." : "JSON проверен. Можно создать переменные.";
+        if (!message.errors.length) planId = message.id;
+      } else if (message.type === "done") {
+        status.textContent = "Готово. Создано коллекций " + message.collections + ", переменных " + message.variables + ".";
+      } else if (message.type === "error") {
+        status.textContent = "Операция остановлена.";
+        showErrors(message.detail.split("\n"));
+      }
+      controls();
+    });
+
+    for (const via of Object.keys(routes)) send(via, { type: "ready", via });
+  </script>
+</body>
+</html>

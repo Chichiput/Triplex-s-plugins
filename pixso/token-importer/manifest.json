@@ -1,0 +1,8 @@
+{
+  "name": "Triplex · Импорт токенов",
+  "id": "triplex-token-importer",
+  "editorType": ["pixso"],
+  "permissions": ["activeDocument"],
+  "main": "./code.js",
+  "ui": "./ui.html"
+}
