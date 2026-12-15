@@ -1,0 +1,134 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <title>Triplex · Экспорт токенов</title>
+  <style>
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      padding: 16px;
+      height: 100vh;
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+      font: 14px system-ui, sans-serif;
+      background: var(--figma-color-bg, #fff);
+      color: var(--figma-color-text, #242229);
+    }
+    p { margin: 0; overflow-wrap: anywhere; }
+    textarea {
+      flex: 1;
+      min-height: 64px;
+      resize: none;
+      padding: 12px;
+      border: 1px solid var(--figma-color-border, #ccc);
+      border-radius: 6px;
+      background: var(--figma-color-bg-secondary, #f8f8fa);
+      color: inherit;
+      font: 12px/1.5 ui-monospace, monospace;
+    }
+    .actions { display: flex; justify-content: flex-end; gap: 8px; }
+    button {
+      padding: 8px 14px;
+      background: var(--figma-color-bg, #fff);
+      color: inherit;
+      border: 1px solid var(--figma-color-border, #ccc);
+      border-radius: 6px;
+      font: inherit;
+    }
+    button.primary { background: #5338be; color: white; border-color: transparent; }
+    button:disabled { opacity: .5; }
+  </style>
+</head>
+<body>
+  <p id="status" role="status">Нажмите «Сканировать», чтобы прочитать локальные переменные файла.</p>
+  <textarea id="preview" readonly spellcheck="false" aria-label="Архитектура токенов в JSON"></textarea>
+  <div class="actions">
+    <button id="scan" type="button">Сканировать</button>
+    <button id="download" type="button" class="primary" disabled>Скачать JSON</button>
+  </div>
+  <script>
+    const statusLine = document.getElementById("status");
+    const preview = document.getElementById("preview");
+    const scan = document.getElementById("scan");
+    const download = document.getElementById("download");
+    const routes = { parent: window.parent };
+    if (window.top !== window.parent) routes.top = window.top;
+
+    let route;
+    let envelope = { pluginId: "triplex-pixso-token-exporter" };
+    let requestId = 0;
+    let timeout;
+
+    function send(via, pluginMessage) {
+      const data = { ...envelope, pluginMessage };
+      const wrapped = via === "parent" && location.origin === "http://localhost:5201";
+      routes[via].postMessage(wrapped ? { __fromPluginUi: true, payload: data } : data, "*");
+    }
+
+    scan.onclick = () => {
+      scan.disabled = true;
+      download.disabled = true;
+      preview.value = "";
+      statusLine.textContent = "Читаю переменные файла…";
+      const message = { type: "scan", id: ++requestId };
+      timeout = setTimeout(() => {
+        scan.disabled = false;
+        route = undefined;
+        statusLine.textContent = "Pixso не ответил. Нажмите «Сканировать» ещё раз.";
+      }, 30000);
+      for (const via of route ? [route] : Object.keys(routes)) send(via, message);
+    };
+
+    window.addEventListener("message", event => {
+      if (event.source && !Object.values(routes).includes(event.source) && event.source !== window) return;
+      const raw = event.data;
+      const message = raw && raw.pluginMessage;
+      if (!message) return;
+      if (message.type === "hello") {
+        if (!Object.prototype.hasOwnProperty.call(routes, message.via)) return;
+        const { pluginMessage, ...routing } = raw;
+        envelope = { ...envelope, ...routing };
+        if (message.pluginId) envelope.pluginId = message.pluginId;
+        route = message.via;
+        return;
+      }
+      if (!scan.disabled || message.id !== requestId) return;
+      if (message.type !== "result" && message.type !== "error") return;
+      clearTimeout(timeout);
+      scan.disabled = false;
+      if (message.type === "error") {
+        statusLine.textContent = "Ошибка экспорта. " + message.detail;
+        return;
+      }
+      preview.value = message.json;
+      download.disabled = !message.collections;
+      statusLine.textContent = message.collections
+        ? "Коллекций: " + message.collections + " · Переменных: " + message.variables
+        : "В файле нет локальных коллекций переменных.";
+      if (message.externalRefs) {
+        statusLine.textContent += ". Токенов по внешним ссылкам: " + message.externalRefs + ".";
+      }
+    });
+
+    download.onclick = () => {
+      try {
+        const url = URL.createObjectURL(new Blob([preview.value], { type: "application/json" }));
+        const link = document.createElement("a");
+        link.href = url;
+        link.download = "MainToken.json";
+        document.body.appendChild(link);
+        link.click();
+        link.remove();
+        setTimeout(() => URL.revokeObjectURL(url), 1000);
+      } catch {
+        statusLine.textContent = "Не удалось скачать файл. Скопируйте JSON из поля предпросмотра.";
+        preview.select();
+      }
+    };
+
+    for (const via of Object.keys(routes)) send(via, { type: "ready", via });
+  </script>
+</body>
+</html>
