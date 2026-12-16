@@ -1,8 +1,0 @@
-{
-  "name": "Triplex · Экспорт токенов",
-  "id": "triplex-pixso-token-exporter",
-  "editorType": ["pixso"],
-  "permissions": ["activeDocument"],
-  "main": "./code.js",
-  "ui": "./ui.html"
-}

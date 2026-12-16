@@ -4,6 +4,5 @@
 
 - [Triplex · Библиотеки](library-manager/) управляет подписками на библиотеки.
 - [Triplex · Импорт токенов](token-importer/) восстанавливает коллекции локальных переменных из экспорта Figma.
-- [Triplex · Экспорт токенов](token-exporter/) выгружает локальные коллекции переменных в структуре `MainToken.json`.
 
 [Руководство по разработке плагинов Pixso](https://pixso.net/developer/en/plugin-api/guide/setup.html).
